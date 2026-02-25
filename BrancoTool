@@ -1,0 +1,166 @@
+algarve-property-platform/
+│
+├── app.py
+├── requirements.txt
+├── scraper/
+│   └── idealista.py
+├── matching/
+│   └── deduplicator.py
+├── scoring/
+│   └── deal_ranker.py
+├── export/
+│   └── excel_export.py
+└── templates/
+    ├── login.html
+    ├── search.html
+    └── results.html
+from fastapi import FastAPI, Request, Form
+from fastapi.templating import Jinja2Templates
+from fastapi.responses import HTMLResponse
+from scraper.idealista import search_idealista
+from matching.deduplicator import deduplicate
+from scoring.deal_ranker import rank_properties
+from export.excel_export import export_to_excel
+
+app = FastAPI()
+templates = Jinja2Templates(directory="templates")
+
+@app.get("/", response_class=HTMLResponse)
+async def home(request: Request):
+    return templates.TemplateResponse("search.html", {"request": request})
+
+@app.post("/search", response_class=HTMLResponse)
+async def search(request: Request,
+                 property_type: str = Form(...),
+                 min_price: int = Form(...),
+                 max_price: int = Form(...),
+                 locations: str = Form(...),
+                 pool: str = Form(None),
+                 new_build: str = Form(None),
+                 resale: str = Form(None)):
+
+    filters = []
+    if pool: filters.append("pool")
+    if new_build: filters.append("new")
+    if resale: filters.append("resale")
+
+    raw_results = search_idealista(
+        property_type, min_price, max_price,
+        locations.split(","), filters
+    )
+
+    unique = deduplicate(raw_results)
+    ranked = rank_properties(unique)
+
+    excel_file = export_to_excel(ranked)
+
+    return templates.TemplateResponse(
+        "results.html",
+        {"request": request, "results": ranked, "excel": excel_file}
+    )
+def search_idealista(property_type, min_price, max_price, locations, filters):
+    # Simpele demo scraper (later uitbreidbaar)
+    results = []
+
+    for loc in locations:
+        results.append({
+            "title": f"Sample Villa {loc}",
+            "price": 1250000,
+            "location": loc,
+            "sqm": 250,
+            "plot": 1200,
+            "agent": "Agent A",
+            "url": "https://example.com"
+        })
+
+        results.append({
+            "title": f"Sample Villa {loc}",
+            "price": 1325000,
+            "location": loc,
+            "sqm": 250,
+            "plot": 1200,
+            "agent": "Agent B",
+            "url": "https://example.com"
+        })
+
+    return results
+def deduplicate(properties):
+    unique = {}
+
+    for p in properties:
+        key = (p["location"], p["sqm"], p["plot"])
+        if key not in unique:
+            unique[key] = {
+                **p,
+                "agents": [p["agent"]],
+                "prices": [p["price"]]
+            }
+        else:
+            unique[key]["agents"].append(p["agent"])
+            unique[key]["prices"].append(p["price"])
+
+    return list(unique.values())
+def rank_properties(properties):
+    for p in properties:
+        p["agent_count"] = len(p["agents"])
+        p["price_min"] = min(p["prices"])
+        p["price_max"] = max(p["prices"])
+        p["price_spread"] = p["price_max"] - p["price_min"]
+        p["deal_score"] = p["agent_count"] * 3 + (p["price_spread"] / 10000)
+
+    return sorted(properties, key=lambda x: x["deal_score"], reverse=True)
+import pandas as pd
+
+def export_to_excel(properties):
+    df = pd.DataFrame(properties)
+    file_path = "results.xlsx"
+    df.to_excel(file_path, index=False)
+    return file_path
+<form action="/search" method="post">
+  Property Type:
+  <select name="property_type">
+    <option value="any">Any</option>
+    <option value="villa">Villa</option>
+    <option value="apartment">Apartment</option>
+  </select><br><br>
+
+  Min Price: <input type="number" name="min_price"><br>
+  Max Price: <input type="number" name="max_price"><br><br>
+
+  Locations (comma separated):
+  <input type="text" name="locations"><br><br>
+
+  <label><input type="checkbox" name="pool"> Pool</label>
+  <label><input type="checkbox" name="new_build"> New Build</label>
+  <label><input type="checkbox" name="resale"> Resale</label><br><br>
+
+  <button type="submit">SEARCH</button>
+</form>
+<h2>Results</h2>
+
+<table border="1">
+<tr>
+  <th>Location</th>
+  <th>Price Range</th>
+  <th>Agents</th>
+  <th>Deal Score</th>
+</tr>
+
+{% for r in results %}
+<tr>
+  <td>{{ r.location }}</td>
+  <td>€{{ r.price_min }} – €{{ r.price_max }}</td>
+  <td>{{ r.agent_count }}</td>
+  <td>{{ "%.1f"|format(r.deal_score) }}</td>
+</tr>
+{% endfor %}
+</table>
+
+<br>
+<a href="/static/results.xlsx">Download Excel</a>
+fastapi
+uvicorn
+jinja2
+pandas
+openpyxl
+python-multipart
